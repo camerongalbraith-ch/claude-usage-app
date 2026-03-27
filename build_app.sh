@@ -5,15 +5,22 @@ set -euo pipefail
 APP_NAME="Claude Usage"
 DIST_APP="dist/${APP_NAME}.app"
 INSTALL_PATH="/Applications/${APP_NAME}.app"
+VENV_DIR=".venv-build"
+
+echo "==> Creating build virtual environment…"
+python3 -m venv "${VENV_DIR}"
+source "${VENV_DIR}/bin/activate"
 
 echo "==> Installing build dependencies…"
-python3 -m pip install setuptools py2app rumps requests --quiet
+pip install --quiet setuptools py2app rumps requests
 
 echo "==> Cleaning previous build…"
 rm -rf build dist
 
 echo "==> Building ${APP_NAME}.app…"
 python3 setup.py py2app --quiet
+
+deactivate
 
 echo ""
 echo "✓ Built: ${DIST_APP}"
