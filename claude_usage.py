@@ -94,8 +94,8 @@ class ClaudeUsageClient:
     def _get(self, path: str) -> requests.Response:
         url = CLAUDE_BASE + path
         try:
-            # (connect timeout, read timeout) — prevents hanging indefinitely
-            resp = self._http.get(url, timeout=(10, 15))
+            # (connect timeout, read timeout) — keeps each request fast
+            resp = self._http.get(url, timeout=(5, 8))
         except requests.RequestException as exc:
             raise NetworkError(str(exc)) from exc
 
@@ -130,16 +130,22 @@ class ClaudeUsageClient:
             path = pattern.replace("{uuid}", uuid)
             resp = self._get(path)
             last_status = resp.status_code
+            if resp.status_code == 404:
+                continue  # endpoint doesn't exist on this instance, try next
             if resp.status_code == 200:
                 try:
                     data = resp.json()
                     return _parse_usage(data)
                 except (ValueError, KeyError):
-                    continue  # response didn't have expected shape; try next
+                    continue  # unexpected shape, try next
+            # Any other non-200 (500, 429, etc.) — stop immediately
+            raise NetworkError(
+                f"Usage endpoint returned HTTP {resp.status_code}. "
+                "Try 'Update Session Key' if this persists."
+            )
 
         raise UsageEndpointNotFound(
-            f"None of the known usage endpoints returned usable data "
-            f"(last HTTP status: {last_status}). "
+            f"None of the known usage endpoints exist (all returned 404). "
             "See README for how to find the correct endpoint using browser DevTools."
         )
 
