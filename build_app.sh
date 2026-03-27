@@ -1,0 +1,39 @@
+#!/bin/bash
+# Builds "Claude Usage.app" and optionally installs it to /Applications.
+set -euo pipefail
+
+APP_NAME="Claude Usage"
+DIST_APP="dist/${APP_NAME}.app"
+INSTALL_PATH="/Applications/${APP_NAME}.app"
+
+echo "==> Installing build dependencies…"
+pip install py2app rumps requests --quiet
+
+echo "==> Cleaning previous build…"
+rm -rf build dist
+
+echo "==> Building ${APP_NAME}.app…"
+python setup.py py2app --quiet
+
+echo ""
+echo "✓ Built: ${DIST_APP}"
+echo ""
+
+read -rp "Install to /Applications? [y/N] " answer
+if [[ "${answer}" =~ ^[Yy]$ ]]; then
+    if [ -d "${INSTALL_PATH}" ]; then
+        echo "==> Removing existing installation…"
+        rm -rf "${INSTALL_PATH}"
+    fi
+    cp -r "${DIST_APP}" /Applications/
+    echo "✓ Installed to ${INSTALL_PATH}"
+    echo ""
+    echo "Launch it from Spotlight (Cmd+Space → 'Claude Usage') or:"
+    echo "  open '${INSTALL_PATH}'"
+else
+    echo "Skipped install. To install manually:"
+    echo "  cp -r '${DIST_APP}' /Applications/"
+    echo ""
+    echo "To run directly from the build folder:"
+    echo "  open '${DIST_APP}'"
+fi

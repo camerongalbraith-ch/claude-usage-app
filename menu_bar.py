@@ -3,16 +3,10 @@
 Claude Usage Menu Bar App
 
 Shows your claude.ai subscription usage percentage in the macOS menu bar.
+On first launch, prompts for your sessionKey cookie from claude.ai.
 
-Usage:
-    python menu_bar.py
-
-Requirements:
-    pip install rumps requests
-
-Configuration:
-    Copy config.example.json → config.json and fill in your sessionKey.
-    See README.md for how to get your sessionKey from your browser.
+Run directly:   python menu_bar.py
+Build as .app:  ./build_app.sh
 """
 
 import json
@@ -20,6 +14,7 @@ import subprocess
 import threading
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 import rumps
 
@@ -31,52 +26,93 @@ from claude_usage import (
     UsageEndpointNotFound,
 )
 
-CONFIG_PATH = Path(__file__).parent / "config.json"
-EXAMPLE_CONFIG_PATH = Path(__file__).parent / "config.example.json"
+# Config lives in the standard macOS location, not next to the script,
+# so it survives app bundle moves and /Applications installs.
+CONFIG_DIR = Path.home() / "Library" / "Application Support" / "ClaudeUsage"
+CONFIG_PATH = CONFIG_DIR / "config.json"
 
+TITLE_SETUP = "Claude: Setup"
 TITLE_LOADING = "Claude: ..."
 TITLE_AUTH_ERROR = "Claude: Login ⚠"
 TITLE_ENDPOINT_ERROR = "Claude: ⚠"
 TITLE_NETWORK_ERROR = "Claude: ✗"
 
+SESSION_KEY_HELP = (
+    "How to find your sessionKey:\n"
+    "\n"
+    "1. Open Chrome and go to claude.ai (log in)\n"
+    "2. Press Cmd+Option+I to open DevTools\n"
+    "3. Click Application → Cookies → https://claude.ai\n"
+    "4. Copy the value of the 'sessionKey' cookie\n"
+    "   (starts with sk-ant-sid-)"
+)
 
-def load_config() -> dict:
+
+def _read_config() -> Optional[dict]:
     if not CONFIG_PATH.exists():
-        raise FileNotFoundError(
-            f"config.json not found. Copy config.example.json → config.json "
-            f"and add your sessionKey."
-        )
-    with open(CONFIG_PATH) as f:
-        cfg = json.load(f)
-    if not cfg.get("session_key") or cfg["session_key"] == "YOUR_SESSION_KEY_HERE":
-        raise ValueError(
-            "session_key is not set in config.json. "
-            "See README.md for how to get your sessionKey."
-        )
+        return None
+    try:
+        with open(CONFIG_PATH) as f:
+            cfg = json.load(f)
+        key = cfg.get("session_key", "")
+        if not key or key == "YOUR_SESSION_KEY_HERE":
+            return None
+        return cfg
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def _write_config(session_key: str, existing: Optional[dict] = None) -> dict:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    cfg = existing.copy() if existing else {"refresh_interval_minutes": 5}
+    cfg["session_key"] = session_key
+    with open(CONFIG_PATH, "w") as f:
+        json.dump(cfg, f, indent=2)
     return cfg
 
 
-class ClaudeUsageApp(rumps.App):
-    def __init__(self, config: dict):
-        super().__init__(TITLE_LOADING, quit_button=None)
+def _prompt_session_key(title: str = "Claude Usage — Setup") -> Optional[str]:
+    """Show a rumps dialog asking for the session key. Returns the key or None if cancelled."""
+    window = rumps.Window(
+        title=title,
+        message=SESSION_KEY_HELP,
+        default_text="",
+        ok="Save & Connect",
+        cancel="Quit",
+        dimensions=(320, 22),
+    )
+    response = window.run()
+    if response.clicked:
+        key = response.text.strip()
+        return key if key else None
+    return None
 
-        self.client = ClaudeUsageClient(config["session_key"])
-        self.refresh_interval = config.get("refresh_interval_minutes", 5) * 60
-        self._last_updated: datetime | None = None
+
+class ClaudeUsageApp(rumps.App):
+    def __init__(self):
+        super().__init__(TITLE_SETUP, quit_button=None)
+
+        self._client: Optional[ClaudeUsageClient] = None
+        self._config: Optional[dict] = None
+        self._refresh_timer: Optional[rumps.Timer] = None
+        self._last_updated: Optional[datetime] = None
         self._lock = threading.Lock()
 
         # ── Menu items ──────────────────────────────────────────────────────
-        self._status_item = rumps.MenuItem("Fetching usage…")
-        self._status_item.set_callback(None)  # non-clickable
+        self._status_item = rumps.MenuItem("Starting up…")
+        self._status_item.set_callback(None)
 
         self._detail_item = rumps.MenuItem("")
         self._detail_item.set_callback(None)
+        self._detail_item.hidden = True
 
         self._reset_item = rumps.MenuItem("")
         self._reset_item.set_callback(None)
+        self._reset_item.hidden = True
 
         self._updated_item = rumps.MenuItem("")
         self._updated_item.set_callback(None)
+        self._updated_item.hidden = True
 
         self.menu = [
             self._status_item,
@@ -86,27 +122,64 @@ class ClaudeUsageApp(rumps.App):
             None,
             rumps.MenuItem("Refresh Now", callback=self._on_refresh),
             rumps.MenuItem("Open Claude Settings", callback=self._open_settings),
+            rumps.MenuItem("Update Session Key", callback=self._on_update_key),
             None,
             rumps.MenuItem("Quit", callback=rumps.quit_application),
         ]
 
-        # ── Timers ──────────────────────────────────────────────────────────
-        # Auto-refresh timer
-        self._refresh_timer = rumps.Timer(self._on_timer_refresh, self.refresh_interval)
-        self._refresh_timer.start()
+        # Defer setup check so the app event loop is running before we show dialogs.
+        t = rumps.Timer(self._on_startup, 0.1)
+        t.start()
 
-        # Initial fetch (non-blocking)
+    # ── Startup / config ─────────────────────────────────────────────────────
+
+    def _on_startup(self, timer):
+        timer.stop()
+        cfg = _read_config()
+        if cfg is None:
+            cfg = self._run_setup_flow(first_run=True)
+            if cfg is None:
+                rumps.quit_application()
+                return
+        self._init_client(cfg)
+
+    def _run_setup_flow(self, first_run: bool = False) -> Optional[dict]:
+        title = "Claude Usage — Setup" if first_run else "Claude Usage — Update Session Key"
+        while True:
+            key = _prompt_session_key(title=title)
+            if key is None:
+                return None  # user cancelled
+
+            if not key.startswith("sk-ant-"):
+                rumps.alert(
+                    title="Invalid Key",
+                    message=(
+                        "That doesn't look like a Claude session key.\n"
+                        "It should start with 'sk-ant-sid-'.\n\n"
+                        "Please try again."
+                    ),
+                )
+                continue
+
+            existing = _read_config()
+            return _write_config(key, existing)
+
+    def _init_client(self, cfg: dict):
+        self._config = cfg
+        self._client = ClaudeUsageClient(cfg["session_key"])
+        interval = cfg.get("refresh_interval_minutes", 5) * 60
+        self._refresh_timer = rumps.Timer(self._on_timer_refresh, interval)
+        self._refresh_timer.start()
         self._fetch_in_background()
 
-    # ── Fetch logic ─────────────────────────────────────────────────────────
+    # ── Fetch logic ──────────────────────────────────────────────────────────
 
     def _fetch_in_background(self):
-        t = threading.Thread(target=self._fetch, daemon=True)
-        t.start()
+        threading.Thread(target=self._fetch, daemon=True).start()
 
     def _fetch(self):
         try:
-            data = self.client.get_usage()
+            data = self._client.get_usage()
             self._update_ui_success(data)
         except AuthError as exc:
             self._update_ui_error(TITLE_AUTH_ERROR, str(exc))
@@ -117,8 +190,8 @@ class ClaudeUsageApp(rumps.App):
         except Exception as exc:
             self._update_ui_error(TITLE_NETWORK_ERROR, f"Unexpected error: {exc}")
 
-    # rumps requires UI updates to happen on the main thread; the idiomatic
-    # pattern is a zero-delay Timer that fires once.
+    # rumps is not thread-safe; post UI updates via a zero-delay one-shot timer
+    # so they run on the main thread.
     def _schedule_ui(self, fn):
         t = rumps.Timer(lambda _: fn(), 0)
         t.start()
@@ -146,7 +219,8 @@ class ClaudeUsageApp(rumps.App):
             else:
                 self._reset_item.hidden = True
 
-            self._updated_item.title = f"Updated: just now"
+            self._updated_item.title = "Updated: just now"
+            self._updated_item.hidden = False
 
         self._schedule_ui(apply)
 
@@ -160,15 +234,18 @@ class ClaudeUsageApp(rumps.App):
 
         self._schedule_ui(apply)
 
-    # ── Callbacks ────────────────────────────────────────────────────────────
+    # ── Menu callbacks ───────────────────────────────────────────────────────
 
     def _on_refresh(self, _sender):
+        if self._client is None:
+            return
         self.title = TITLE_LOADING
         self._fetch_in_background()
 
     def _on_timer_refresh(self, _sender):
+        if self._client is None:
+            return
         self._fetch_in_background()
-        # Update the "last updated" label every minute if we have data
         with self._lock:
             if self._last_updated:
                 elapsed = int((datetime.now() - self._last_updated).total_seconds() // 60)
@@ -178,20 +255,18 @@ class ClaudeUsageApp(rumps.App):
     def _open_settings(self, _sender):
         subprocess.run(["open", "https://claude.ai/settings"], check=False)
 
+    def _on_update_key(self, _sender):
+        cfg = self._run_setup_flow(first_run=False)
+        if cfg is None:
+            return  # user cancelled — keep existing key
+        # Restart client with new key
+        if self._refresh_timer:
+            self._refresh_timer.stop()
+        self._init_client(cfg)
+
 
 def main():
-    try:
-        config = load_config()
-    except (FileNotFoundError, ValueError) as exc:
-        # Show a macOS alert then quit if config is missing/invalid
-        rumps.alert(
-            title="Claude Usage — Setup Required",
-            message=str(exc),
-            ok="OK",
-        )
-        return
-
-    app = ClaudeUsageApp(config)
+    app = ClaudeUsageApp()
     app.run()
 
 
