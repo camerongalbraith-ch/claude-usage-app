@@ -7,7 +7,7 @@ DIST_APP="dist/${APP_NAME}.app"
 INSTALL_PATH="/Applications/${APP_NAME}.app"
 
 echo "==> Installing build dependencies…"
-pip install setuptools py2app rumps requests --quiet
+python3 -m pip install setuptools py2app rumps requests --quiet
 
 echo "==> Cleaning previous build…"
 rm -rf build dist
