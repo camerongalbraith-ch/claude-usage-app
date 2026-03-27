@@ -7,13 +7,13 @@ DIST_APP="dist/${APP_NAME}.app"
 INSTALL_PATH="/Applications/${APP_NAME}.app"
 
 echo "==> Installing build dependencies…"
-pip install py2app rumps requests --quiet
+pip install setuptools py2app rumps requests --quiet
 
 echo "==> Cleaning previous build…"
 rm -rf build dist
 
 echo "==> Building ${APP_NAME}.app…"
-python setup.py py2app --quiet
+python3 setup.py py2app --quiet
 
 echo ""
 echo "✓ Built: ${DIST_APP}"
