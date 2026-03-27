@@ -71,8 +71,22 @@ def _write_config(session_key: str, existing: Optional[dict] = None) -> dict:
     return cfg
 
 
+def _bring_to_front():
+    """Force the app to the foreground so dialogs are visible.
+
+    LSUIElement apps have no Dock icon and won't automatically receive focus,
+    so dialogs can appear hidden behind other windows without this call.
+    """
+    try:
+        from AppKit import NSApp
+        NSApp.activateIgnoringOtherApps_(True)
+    except Exception:
+        pass
+
+
 def _prompt_session_key(title: str = "Claude Usage — Setup") -> Optional[str]:
     """Show a rumps dialog asking for the session key. Returns the key or None if cancelled."""
+    _bring_to_front()
     window = rumps.Window(
         title=title,
         message=SESSION_KEY_HELP,
