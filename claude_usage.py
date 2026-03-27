@@ -94,7 +94,8 @@ class ClaudeUsageClient:
     def _get(self, path: str) -> requests.Response:
         url = CLAUDE_BASE + path
         try:
-            resp = self._http.get(url, timeout=15)
+            # (connect timeout, read timeout) — prevents hanging indefinitely
+            resp = self._http.get(url, timeout=(10, 15))
         except requests.RequestException as exc:
             raise NetworkError(str(exc)) from exc
 
