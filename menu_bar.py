@@ -184,6 +184,9 @@ class ClaudeUsageApp(rumps.App):
         interval = cfg.get("refresh_interval_minutes", 5) * 60
         self._refresh_timer = rumps.Timer(self._on_timer_refresh, interval)
         self._refresh_timer.start()
+        # Show loading state immediately so the title leaves "Claude: Setup"
+        self.title = TITLE_LOADING
+        self._status_item.title = "Fetching usage…"
         self._fetch_in_background()
 
     # ── Fetch logic ──────────────────────────────────────────────────────────
