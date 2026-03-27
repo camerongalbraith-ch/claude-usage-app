@@ -1,0 +1,207 @@
+"""
+Claude.ai usage client.
+
+Fetches subscription usage data from claude.ai's internal API using a session
+cookie extracted from your browser.
+"""
+
+import json
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Optional
+
+import requests
+
+
+CLAUDE_BASE = "https://claude.ai"
+
+# Headers that make requests look like they come from a browser on the
+# claude.ai settings page.
+BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://claude.ai/settings",
+    "sec-ch-ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"macOS"',
+    "sec-fetch-dest": "empty",
+    "sec-fetch-mode": "cors",
+    "sec-fetch-site": "same-origin",
+}
+
+# Ordered list of endpoint patterns to try. {uuid} is replaced with the org UUID.
+# Add new patterns here if claude.ai changes its API.
+USAGE_ENDPOINT_PATTERNS = [
+    "/api/organizations/{uuid}/usage",
+    "/api/organizations/{uuid}/rate_limit_status",
+    "/api/organizations/{uuid}/limits",
+    "/api/usage_status",
+    "/api/rate_limit_status",
+]
+
+
+class AuthError(Exception):
+    """Session cookie is invalid or expired."""
+
+
+class UsageEndpointNotFound(Exception):
+    """None of the known usage endpoints returned usable data."""
+
+
+class NetworkError(Exception):
+    """Network or HTTP error unrelated to auth."""
+
+
+@dataclass
+class UsageData:
+    percentage: int          # 0–100
+    used: Optional[int]      # messages / tokens used (if returned by API)
+    limit: Optional[int]     # total limit (if returned by API)
+    resets_at: Optional[str] # ISO 8601 timestamp or human-readable string
+    raw: dict                # full API response for debugging
+
+    def resets_in_human(self) -> Optional[str]:
+        """Return a human-readable 'X h Y m' string for time until reset."""
+        if not self.resets_at:
+            return None
+        try:
+            reset_dt = datetime.fromisoformat(self.resets_at.replace("Z", "+00:00"))
+            delta = reset_dt - datetime.now(timezone.utc)
+            total_seconds = int(delta.total_seconds())
+            if total_seconds <= 0:
+                return "soon"
+            hours, remainder = divmod(total_seconds, 3600)
+            minutes = remainder // 60
+            if hours > 0:
+                return f"{hours}h {minutes}m"
+            return f"{minutes}m"
+        except (ValueError, TypeError):
+            return self.resets_at
+
+
+class ClaudeUsageClient:
+    def __init__(self, session_key: str):
+        self.session_key = session_key
+        self._http = requests.Session()
+        self._http.headers.update(BROWSER_HEADERS)
+        self._http.cookies.set("sessionKey", session_key, domain="claude.ai")
+
+    def _get(self, path: str) -> requests.Response:
+        url = CLAUDE_BASE + path
+        try:
+            resp = self._http.get(url, timeout=15)
+        except requests.RequestException as exc:
+            raise NetworkError(str(exc)) from exc
+
+        if resp.status_code in (401, 403):
+            raise AuthError(
+                f"Session cookie rejected by claude.ai ({resp.status_code}). "
+                "Please update your sessionKey in config.json."
+            )
+        return resp
+
+    def _get_org_uuid(self) -> str:
+        resp = self._get("/api/organizations")
+        if resp.status_code != 200:
+            raise NetworkError(f"GET /api/organizations returned {resp.status_code}")
+        orgs = resp.json()
+        if not orgs:
+            raise NetworkError("No organizations found in /api/organizations response")
+        # The first org is the user's personal org
+        return orgs[0]["uuid"]
+
+    def get_usage(self) -> UsageData:
+        """
+        Fetch usage data from claude.ai.
+
+        Tries each endpoint in USAGE_ENDPOINT_PATTERNS in order and returns
+        the first successful result. Raises UsageEndpointNotFound if none work.
+        """
+        uuid = self._get_org_uuid()
+
+        last_status = None
+        for pattern in USAGE_ENDPOINT_PATTERNS:
+            path = pattern.replace("{uuid}", uuid)
+            resp = self._get(path)
+            last_status = resp.status_code
+            if resp.status_code == 200:
+                try:
+                    data = resp.json()
+                    return _parse_usage(data)
+                except (ValueError, KeyError):
+                    continue  # response didn't have expected shape; try next
+
+        raise UsageEndpointNotFound(
+            f"None of the known usage endpoints returned usable data "
+            f"(last HTTP status: {last_status}). "
+            "See README for how to find the correct endpoint using browser DevTools."
+        )
+
+
+def _parse_usage(data: dict) -> UsageData:
+    """
+    Parse a usage API response into a UsageData object.
+
+    Handles several response shapes that claude.ai has used:
+
+      Shape A — percentage + message counts:
+        {"usage_percentage": 0.73, "messages_used": 36, "messages_limit": 50,
+         "resets_at": "2024-01-15T00:00:00Z"}
+
+      Shape B — nested message_limit object:
+        {"message_limit": {"total": 50, "remaining": 14,
+                           "resets_at": "2024-01-15T00:00:00Z"}}
+
+      Shape C — flat remaining/total:
+        {"remaining": 14, "limit": 50, "reset_at": "..."}
+    """
+    percentage = None
+    used = None
+    limit = None
+    resets_at = None
+
+    # Shape A
+    if "usage_percentage" in data:
+        raw_pct = data["usage_percentage"]
+        # Could be 0.73 (fraction) or 73 (already percent)
+        percentage = int(raw_pct * 100) if raw_pct <= 1 else int(raw_pct)
+        used = data.get("messages_used")
+        limit = data.get("messages_limit")
+        resets_at = data.get("resets_at") or data.get("reset_at")
+
+    # Shape B
+    elif "message_limit" in data:
+        ml = data["message_limit"]
+        total = ml.get("total") or ml.get("limit")
+        remaining = ml.get("remaining")
+        if total and remaining is not None:
+            used = total - remaining
+            limit = total
+            percentage = int((used / total) * 100)
+        resets_at = ml.get("resets_at") or ml.get("reset_at")
+
+    # Shape C
+    elif "remaining" in data and ("limit" in data or "total" in data):
+        total = data.get("limit") or data.get("total")
+        remaining = data["remaining"]
+        if total:
+            used = total - remaining
+            limit = total
+            percentage = int((used / total) * 100)
+        resets_at = data.get("resets_at") or data.get("reset_at")
+
+    if percentage is None:
+        raise ValueError(f"Unrecognised usage response shape: {list(data.keys())}")
+
+    return UsageData(
+        percentage=max(0, min(100, percentage)),
+        used=used,
+        limit=limit,
+        resets_at=resets_at,
+        raw=data,
+    )
