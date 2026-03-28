@@ -105,7 +105,10 @@ class ClaudeUsageApp(rumps.App):
         self._refresh_timer: Optional[rumps.Timer] = None
         self._last_updated: Optional[datetime] = None
         self._lock = threading.Lock()
-        self._pending_timers: list = []  # keep timers alive until they fire
+
+        # Background threads write here; the poll timer reads on the main thread.
+        # Value is ("success", UsageData) | ("error", title, message) | ("reauth", None)
+        self._pending: Optional[tuple] = None
 
         # ── Menu items ──────────────────────────────────────────────────────
         self._status_item = rumps.MenuItem("Starting up…")
@@ -136,6 +139,10 @@ class ClaudeUsageApp(rumps.App):
             None,
             rumps.MenuItem("Quit", callback=rumps.quit_application),
         ]
+
+        # Poll for pending UI updates every 0.5 s on the main thread.
+        self._poll_timer = rumps.Timer(self._poll_ui, 0.5)
+        self._poll_timer.start()
 
         # Defer setup check so the app event loop is running before we show dialogs.
         t = rumps.Timer(self._on_startup, 0.1)
@@ -178,7 +185,6 @@ class ClaudeUsageApp(rumps.App):
         interval = cfg.get("refresh_interval_minutes", 5) * 60
         self._refresh_timer = rumps.Timer(self._on_timer_refresh, interval)
         self._refresh_timer.start()
-        # Show loading state immediately so the title leaves "Claude: Setup"
         self.title = TITLE_LOADING
         self._status_item.title = "Fetching usage…"
         self._fetch_in_background()
@@ -191,16 +197,63 @@ class ClaudeUsageApp(rumps.App):
     def _fetch(self):
         try:
             data = self._client.get_usage()
-            self._update_ui_success(data)
+            with self._lock:
+                self._pending = ("success", data)
         except AuthError:
-            # Session key rejected — prompt for a new one immediately
-            self._schedule_ui(self._prompt_reauth)
+            with self._lock:
+                self._pending = ("reauth", None)
         except UsageEndpointNotFound as exc:
-            self._update_ui_error(TITLE_ENDPOINT_ERROR, str(exc))
+            with self._lock:
+                self._pending = ("error", TITLE_ENDPOINT_ERROR, str(exc))
         except NetworkError as exc:
-            self._update_ui_error(TITLE_NETWORK_ERROR, f"Network error: {exc}")
+            with self._lock:
+                self._pending = ("error", TITLE_NETWORK_ERROR, f"Network error: {exc}")
         except Exception as exc:
-            self._update_ui_error(TITLE_NETWORK_ERROR, f"Unexpected error: {exc}")
+            with self._lock:
+                self._pending = ("error", TITLE_NETWORK_ERROR, f"Unexpected error: {exc}")
+
+    def _poll_ui(self, _sender):
+        """Called every 0.5 s on the main thread. Applies any pending update."""
+        with self._lock:
+            pending = self._pending
+            self._pending = None
+        if pending is None:
+            return
+        kind = pending[0]
+        if kind == "success":
+            self._apply_success(pending[1])
+        elif kind == "error":
+            self._apply_error(pending[1], pending[2])
+        elif kind == "reauth":
+            self._prompt_reauth()
+
+    def _apply_success(self, data: UsageData):
+        self._last_updated = datetime.now()
+        self.title = f"Claude: {data.percentage}%"
+        self._status_item.title = f"Usage: {data.percentage}%"
+
+        if data.used is not None and data.limit is not None:
+            self._detail_item.title = f"Messages: {data.used} / {data.limit}"
+            self._detail_item.hidden = False
+        else:
+            self._detail_item.hidden = True
+
+        resets_in = data.resets_in_human()
+        if resets_in:
+            self._reset_item.title = f"Resets in: {resets_in}"
+            self._reset_item.hidden = False
+        else:
+            self._reset_item.hidden = True
+
+        self._updated_item.title = "Updated: just now"
+        self._updated_item.hidden = False
+
+    def _apply_error(self, title: str, message: str):
+        self.title = title
+        self._status_item.title = message
+        self._detail_item.hidden = True
+        self._reset_item.hidden = True
+        self._updated_item.hidden = True
 
     def _prompt_reauth(self):
         self.title = TITLE_AUTH_ERROR
@@ -210,59 +263,6 @@ class ClaudeUsageApp(rumps.App):
         cfg = self._run_setup_flow(first_run=False)
         if cfg:
             self._init_client(cfg)
-
-    # rumps is not thread-safe; post UI updates via a short one-shot timer
-    # so they run on the main thread. We keep a reference to each timer in
-    # _pending_timers so Python doesn't garbage-collect it before it fires.
-    def _schedule_ui(self, fn):
-        def callback(timer):
-            timer.stop()
-            try:
-                self._pending_timers.remove(timer)
-            except ValueError:
-                pass
-            fn()
-        t = rumps.Timer(callback, 0.05)
-        self._pending_timers.append(t)
-        t.start()
-
-    def _update_ui_success(self, data: UsageData):
-        now = datetime.now()
-
-        def apply():
-            with self._lock:
-                self._last_updated = now
-
-            self.title = f"Claude: {data.percentage}%"
-            self._status_item.title = f"Usage: {data.percentage}%"
-
-            if data.used is not None and data.limit is not None:
-                self._detail_item.title = f"Messages: {data.used} / {data.limit}"
-                self._detail_item.hidden = False
-            else:
-                self._detail_item.hidden = True
-
-            resets_in = data.resets_in_human()
-            if resets_in:
-                self._reset_item.title = f"Resets in: {resets_in}"
-                self._reset_item.hidden = False
-            else:
-                self._reset_item.hidden = True
-
-            self._updated_item.title = "Updated: just now"
-            self._updated_item.hidden = False
-
-        self._schedule_ui(apply)
-
-    def _update_ui_error(self, title: str, message: str):
-        def apply():
-            self.title = title
-            self._status_item.title = message
-            self._detail_item.hidden = True
-            self._reset_item.hidden = True
-            self._updated_item.hidden = True
-
-        self._schedule_ui(apply)
 
     # ── Menu callbacks ───────────────────────────────────────────────────────
 
@@ -299,7 +299,6 @@ class ClaudeUsageApp(rumps.App):
         cfg = self._run_setup_flow(first_run=False)
         if cfg is None:
             return  # user cancelled — keep existing key
-        # Restart client with new key
         if self._refresh_timer:
             self._refresh_timer.stop()
         self._init_client(cfg)
