@@ -105,6 +105,7 @@ class ClaudeUsageApp(rumps.App):
         self._refresh_timer: Optional[rumps.Timer] = None
         self._last_updated: Optional[datetime] = None
         self._lock = threading.Lock()
+        self._pending_timers: set = set()  # keep timers alive until they fire
 
         # ── Menu items ──────────────────────────────────────────────────────
         self._status_item = rumps.MenuItem("Starting up…")
@@ -210,10 +211,16 @@ class ClaudeUsageApp(rumps.App):
         if cfg:
             self._init_client(cfg)
 
-    # rumps is not thread-safe; post UI updates via a zero-delay one-shot timer
-    # so they run on the main thread.
+    # rumps is not thread-safe; post UI updates via a short one-shot timer
+    # so they run on the main thread. We keep a reference to each timer in
+    # _pending_timers so Python doesn't garbage-collect it before it fires.
     def _schedule_ui(self, fn):
-        t = rumps.Timer(lambda _: fn(), 0)
+        def callback(timer):
+            timer.stop()
+            self._pending_timers.discard(timer)
+            fn()
+        t = rumps.Timer(callback, 0.05)
+        self._pending_timers.add(t)
         t.start()
 
     def _update_ui_success(self, data: UsageData):
