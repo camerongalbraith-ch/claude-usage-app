@@ -72,20 +72,31 @@ def _write_config(session_key: str, existing: Optional[dict] = None) -> dict:
 
 
 def _bring_to_front():
-    """Force the app to the foreground so dialogs are visible.
+    """Temporarily switch activation policy so dialogs appear in front.
 
-    LSUIElement apps have no Dock icon and won't automatically receive focus,
-    so dialogs can appear hidden behind other windows without this call.
+    LSUIElement (accessory) apps can't receive focus without switching to
+    Regular policy first. We switch back to Accessory after the dialog closes
+    so the Dock icon disappears again.
     """
     try:
-        from AppKit import NSApp
+        from AppKit import NSApp, NSApplicationActivationPolicyRegular
+        NSApp.setActivationPolicy_(NSApplicationActivationPolicyRegular)
         NSApp.activateIgnoringOtherApps_(True)
     except Exception:
         pass
 
 
+def _restore_to_background():
+    """Revert to accessory (no Dock icon) after showing a dialog."""
+    try:
+        from AppKit import NSApp, NSApplicationActivationPolicyAccessory
+        NSApp.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+    except Exception:
+        pass
+
+
 def _prompt_session_key(title: str = "Claude Usage — Setup") -> Optional[str]:
-    """Show a rumps dialog asking for the session key. Returns the key or None if cancelled."""
+    """Show a dialog asking for the session key. Returns the key or None if cancelled."""
     _bring_to_front()
     window = rumps.Window(
         title=title,
@@ -96,6 +107,7 @@ def _prompt_session_key(title: str = "Claude Usage — Setup") -> Optional[str]:
         dimensions=(320, 22),
     )
     response = window.run()
+    _restore_to_background()
     if response.clicked:
         key = response.text.strip()
         return key if key else None
@@ -165,6 +177,7 @@ class ClaudeUsageApp(rumps.App):
                 return None  # user cancelled
 
             if not key.startswith("sk-ant-"):
+                _bring_to_front()
                 rumps.alert(
                     title="Invalid Key",
                     message=(
@@ -173,6 +186,7 @@ class ClaudeUsageApp(rumps.App):
                         "Please try again."
                     ),
                 )
+                _restore_to_background()
                 continue
 
             existing = _read_config()
@@ -198,14 +212,24 @@ class ClaudeUsageApp(rumps.App):
         try:
             data = self._client.get_usage()
             self._update_ui_success(data)
-        except AuthError as exc:
-            self._update_ui_error(TITLE_AUTH_ERROR, str(exc))
+        except AuthError:
+            # Session key rejected — prompt for a new one immediately
+            self._schedule_ui(self._prompt_reauth)
         except UsageEndpointNotFound as exc:
             self._update_ui_error(TITLE_ENDPOINT_ERROR, str(exc))
         except NetworkError as exc:
             self._update_ui_error(TITLE_NETWORK_ERROR, f"Network error: {exc}")
         except Exception as exc:
             self._update_ui_error(TITLE_NETWORK_ERROR, f"Unexpected error: {exc}")
+
+    def _prompt_reauth(self):
+        self.title = TITLE_AUTH_ERROR
+        self._status_item.title = "Session expired — enter a new key"
+        if self._refresh_timer:
+            self._refresh_timer.stop()
+        cfg = self._run_setup_flow(first_run=False)
+        if cfg:
+            self._init_client(cfg)
 
     # rumps is not thread-safe; post UI updates via a zero-delay one-shot timer
     # so they run on the main thread.
