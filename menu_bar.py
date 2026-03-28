@@ -37,16 +37,6 @@ TITLE_AUTH_ERROR = "Claude: Login ⚠"
 TITLE_ENDPOINT_ERROR = "Claude: ⚠"
 TITLE_NETWORK_ERROR = "Claude: ✗"
 
-SESSION_KEY_HELP = (
-    "How to find your sessionKey:\n"
-    "\n"
-    "1. Open Chrome and go to claude.ai (log in)\n"
-    "2. Press Cmd+Option+I to open DevTools\n"
-    "3. Click Application → Cookies → https://claude.ai\n"
-    "4. Copy the value of the 'sessionKey' cookie\n"
-    "   (starts with sk-ant-sid-)"
-)
-
 
 def _read_config() -> Optional[dict]:
     if not CONFIG_PATH.exists():
@@ -71,46 +61,38 @@ def _write_config(session_key: str, existing: Optional[dict] = None) -> dict:
     return cfg
 
 
-def _bring_to_front():
-    """Temporarily switch activation policy so dialogs appear in front.
-
-    LSUIElement (accessory) apps can't receive focus without switching to
-    Regular policy first. We switch back to Accessory after the dialog closes
-    so the Dock icon disappears again.
-    """
-    try:
-        from AppKit import NSApp, NSApplicationActivationPolicyRegular
-        NSApp.setActivationPolicy_(NSApplicationActivationPolicyRegular)
-        NSApp.activateIgnoringOtherApps_(True)
-    except Exception:
-        pass
-
-
-def _restore_to_background():
-    """Revert to accessory (no Dock icon) after showing a dialog."""
-    try:
-        from AppKit import NSApp, NSApplicationActivationPolicyAccessory
-        NSApp.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
-    except Exception:
-        pass
-
-
 def _prompt_session_key(title: str = "Claude Usage — Setup") -> Optional[str]:
-    """Show a dialog asking for the session key. Returns the key or None if cancelled."""
-    _bring_to_front()
-    window = rumps.Window(
-        title=title,
-        message=SESSION_KEY_HELP,
-        default_text="",
-        ok="Save & Connect",
-        cancel="Quit",
-        dimensions=(320, 22),
+    """Prompt for the session key using osascript.
+
+    osascript dialogs always appear in front regardless of app activation
+    policy, making them reliable for LSUIElement/menu-bar-only apps.
+    Returns the entered key, or None if the user cancelled.
+    """
+    instructions = (
+        "How to find your sessionKey:\\n\\n"
+        "1. Open Chrome and go to claude.ai (log in)\\n"
+        "2. Press Cmd+Option+I to open DevTools\\n"
+        "3. Click Application > Cookies > https://claude.ai\\n"
+        "4. Copy the value of the sessionKey cookie\\n"
+        "   (starts with sk-ant-sid-)"
     )
-    response = window.run()
-    _restore_to_background()
-    if response.clicked:
-        key = response.text.strip()
-        return key if key else None
+    script = (
+        f'display dialog "{instructions}" '
+        f'with title "{title}" '
+        f'default answer "" '
+        f'buttons {{"Cancel", "Save & Connect"}} '
+        f'default button "Save & Connect"'
+    )
+    result = subprocess.run(
+        ["osascript", "-e", script],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        return None  # user clicked Cancel or closed the dialog
+    # stdout is like: "button returned:Save & Connect, text returned:sk-ant-..."
+    for part in result.stdout.strip().split(", "):
+        if part.startswith("text returned:"):
+            return part[len("text returned:"):].strip() or None
     return None
 
 
@@ -177,16 +159,12 @@ class ClaudeUsageApp(rumps.App):
                 return None  # user cancelled
 
             if not key.startswith("sk-ant-"):
-                _bring_to_front()
-                rumps.alert(
-                    title="Invalid Key",
-                    message=(
-                        "That doesn't look like a Claude session key.\n"
-                        "It should start with 'sk-ant-sid-'.\n\n"
-                        "Please try again."
-                    ),
-                )
-                _restore_to_background()
+                subprocess.run([
+                    "osascript", "-e",
+                    'display alert "Invalid Key" message '
+                    '"That doesn\'t look like a Claude session key.\\n'
+                    'It should start with \'sk-ant-sid-\'.\\n\\nPlease try again."',
+                ])
                 continue
 
             existing = _read_config()
