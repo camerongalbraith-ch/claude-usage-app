@@ -47,7 +47,6 @@ BROWSER_HEADERS = {
 }
 
 # Ordered list of endpoint patterns to try. {uuid} is replaced with the org UUID.
-# Add new patterns here if claude.ai changes its API.
 USAGE_ENDPOINT_PATTERNS = [
     "/api/organizations/{uuid}/usage",
     "/api/organizations/{uuid}/rate_limit_status",
@@ -173,26 +172,36 @@ def _parse_usage(data: dict) -> UsageData:
     """
     Parse a usage API response into a UsageData object.
 
-    Handles several response shapes that claude.ai has used:
+    Shape D — claude.ai /api/organizations/{uuid}/usage (confirmed):
+      {"five_hour": {"utilization": 0.73, "resets_at": "..."},
+       "seven_day": {"utilization": 0.45, "resets_at": "..."}, ...}
 
-      Shape A — percentage + message counts:
-        {"usage_percentage": 0.73, "messages_used": 36, "messages_limit": 50,
-         "resets_at": "2024-01-15T00:00:00Z"}
+    Shape A — percentage + message counts:
+      {"usage_percentage": 0.73, "messages_used": 36, "messages_limit": 50, ...}
 
-      Shape B — nested message_limit object:
-        {"message_limit": {"total": 50, "remaining": 14,
-                           "resets_at": "2024-01-15T00:00:00Z"}}
+    Shape B — nested message_limit object:
+      {"message_limit": {"total": 50, "remaining": 14, ...}}
 
-      Shape C — flat remaining/total:
-        {"remaining": 14, "limit": 50, "reset_at": "..."}
+    Shape C — flat remaining/total:
+      {"remaining": 14, "limit": 50, "reset_at": "..."}
     """
     percentage = None
     used = None
     limit = None
     resets_at = None
 
+    # Shape D — claude.ai /api/organizations/{uuid}/usage
+    # Show five_hour as primary (most relevant to current session);
+    # fall back to seven_day.
+    if "five_hour" in data or "seven_day" in data:
+        window = data.get("five_hour") or data.get("seven_day") or {}
+        utilization = window.get("utilization") if isinstance(window, dict) else None
+        if utilization is not None:
+            percentage = int(utilization * 100)
+            resets_at = window.get("resets_at")
+
     # Shape A
-    if "usage_percentage" in data:
+    elif "usage_percentage" in data:
         raw_pct = data["usage_percentage"]
         # Could be 0.73 (fraction) or 73 (already percent)
         percentage = int(raw_pct * 100) if raw_pct <= 1 else int(raw_pct)
