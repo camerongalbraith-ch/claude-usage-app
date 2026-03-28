@@ -6,14 +6,26 @@ cookie extracted from your browser.
 """
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 import requests
 
 
 CLAUDE_BASE = "https://claude.ai"
+
+# Log to ~/Library/Application Support/ClaudeUsage/debug.log
+_log_path = Path.home() / "Library" / "Application Support" / "ClaudeUsage" / "debug.log"
+_log_path.parent.mkdir(parents=True, exist_ok=True)
+logging.basicConfig(
+    filename=str(_log_path),
+    level=logging.DEBUG,
+    format="%(asctime)s %(levelname)s %(message)s",
+)
+log = logging.getLogger(__name__)
 
 # Headers that make requests look like they come from a browser on the
 # claude.ai settings page.
@@ -94,12 +106,14 @@ class ClaudeUsageClient:
     def _get(self, path: str) -> requests.Response:
         url = CLAUDE_BASE + path
         try:
-            # (connect timeout, read timeout) — keeps each request fast
             resp = self._http.get(url, timeout=(5, 8))
         except requests.RequestException as exc:
+            log.error("GET %s failed: %s", path, exc)
             raise NetworkError(str(exc)) from exc
 
+        log.debug("GET %s -> %s", path, resp.status_code)
         if resp.status_code in (401, 403):
+            log.warning("Auth rejected on %s: %s", path, resp.text[:200])
             raise AuthError(
                 f"Session cookie rejected by claude.ai ({resp.status_code}). "
                 "Please update your sessionKey in config.json."
@@ -109,12 +123,15 @@ class ClaudeUsageClient:
     def _get_org_uuid(self) -> str:
         resp = self._get("/api/organizations")
         if resp.status_code != 200:
+            log.error("/api/organizations returned %s: %s", resp.status_code, resp.text[:200])
             raise NetworkError(f"GET /api/organizations returned {resp.status_code}")
         orgs = resp.json()
+        log.debug("/api/organizations response: %s", json.dumps(orgs)[:500])
         if not orgs:
             raise NetworkError("No organizations found in /api/organizations response")
-        # The first org is the user's personal org
-        return orgs[0]["uuid"]
+        uuid = orgs[0]["uuid"]
+        log.debug("org uuid: %s", uuid)
+        return uuid
 
     def get_usage(self) -> UsageData:
         """
@@ -131,14 +148,16 @@ class ClaudeUsageClient:
             resp = self._get(path)
             last_status = resp.status_code
             if resp.status_code == 404:
-                continue  # endpoint doesn't exist on this instance, try next
+                continue
             if resp.status_code == 200:
+                log.debug("%s response: %s", path, resp.text[:500])
                 try:
                     data = resp.json()
                     return _parse_usage(data)
-                except (ValueError, KeyError):
-                    continue  # unexpected shape, try next
-            # Any other non-200 (500, 429, etc.) — stop immediately
+                except (ValueError, KeyError) as exc:
+                    log.warning("%s parse failed: %s", path, exc)
+                    continue
+            log.error("%s returned %s: %s", path, resp.status_code, resp.text[:200])
             raise NetworkError(
                 f"Usage endpoint returned HTTP {resp.status_code}. "
                 "Try 'Update Session Key' if this persists."
