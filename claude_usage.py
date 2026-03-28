@@ -119,7 +119,7 @@ class ClaudeUsageClient:
             )
         return resp
 
-    def _get_org_uuid(self) -> str:
+    def _get_org_uuids(self) -> list:
         resp = self._get("/api/organizations")
         if resp.status_code != 200:
             log.error("/api/organizations returned %s: %s", resp.status_code, resp.text[:200])
@@ -128,42 +128,50 @@ class ClaudeUsageClient:
         log.debug("/api/organizations response: %s", json.dumps(orgs)[:500])
         if not orgs:
             raise NetworkError("No organizations found in /api/organizations response")
-        uuid = orgs[0]["uuid"]
-        log.debug("org uuid: %s", uuid)
-        return uuid
+        uuids = [o["uuid"] for o in orgs if o.get("uuid")]
+        log.debug("org uuids: %s", uuids)
+        return uuids
 
     def get_usage(self) -> UsageData:
         """
         Fetch usage data from claude.ai.
 
-        Tries each endpoint in USAGE_ENDPOINT_PATTERNS in order and returns
-        the first successful result. Raises UsageEndpointNotFound if none work.
+        Tries each org's usage endpoint in turn, returning the result with the
+        highest utilization (so the active/most-used org wins over an empty one).
+        Raises UsageEndpointNotFound if no org returns usable data.
         """
-        uuid = self._get_org_uuid()
+        uuids = self._get_org_uuids()
 
-        last_status = None
-        for pattern in USAGE_ENDPOINT_PATTERNS:
-            path = pattern.replace("{uuid}", uuid)
-            resp = self._get(path)
-            last_status = resp.status_code
-            if resp.status_code == 404:
-                continue
-            if resp.status_code == 200:
-                log.debug("%s response: %s", path, resp.text[:500])
-                try:
-                    data = resp.json()
-                    return _parse_usage(data)
-                except (ValueError, KeyError) as exc:
-                    log.warning("%s parse failed: %s", path, exc)
+        best: UsageData | None = None
+        for uuid in uuids:
+            for pattern in USAGE_ENDPOINT_PATTERNS:
+                path = pattern.replace("{uuid}", uuid)
+                resp = self._get(path)
+                if resp.status_code == 404:
                     continue
-            log.error("%s returned %s: %s", path, resp.status_code, resp.text[:200])
-            raise NetworkError(
-                f"Usage endpoint returned HTTP {resp.status_code}. "
-                "Try 'Update Session Key' if this persists."
-            )
+                if resp.status_code == 200:
+                    log.debug("%s response: %s", path, resp.text[:500])
+                    try:
+                        data = resp.json()
+                        result = _parse_usage(data)
+                        if best is None or result.percentage > best.percentage:
+                            best = result
+                        break  # found a working endpoint for this org; move to next org
+                    except (ValueError, KeyError) as exc:
+                        log.warning("%s parse failed: %s", path, exc)
+                        continue
+                else:
+                    log.error("%s returned %s: %s", path, resp.status_code, resp.text[:200])
+                    raise NetworkError(
+                        f"Usage endpoint returned HTTP {resp.status_code}. "
+                        "Try 'Update Session Key' if this persists."
+                    )
+
+        if best is not None:
+            return best
 
         raise UsageEndpointNotFound(
-            f"None of the known usage endpoints exist (all returned 404). "
+            "None of the known usage endpoints returned usable data. "
             "See README for how to find the correct endpoint using browser DevTools."
         )
 
