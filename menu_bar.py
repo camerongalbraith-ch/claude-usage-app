@@ -131,6 +131,7 @@ class ClaudeUsageApp(rumps.App):
             rumps.MenuItem("Refresh Now", callback=self._on_refresh),
             rumps.MenuItem("Open Claude Settings", callback=self._open_settings),
             rumps.MenuItem("Update Session Key", callback=self._on_update_key),
+            rumps.MenuItem("Show Debug Log", callback=self._open_log),
             None,
             rumps.MenuItem("Quit", callback=rumps.quit_application),
         ]
@@ -273,6 +274,16 @@ class ClaudeUsageApp(rumps.App):
 
     def _open_settings(self, _sender):
         subprocess.run(["open", "https://claude.ai/settings"], check=False)
+
+    def _open_log(self, _sender):
+        log_path = CONFIG_DIR / "debug.log"
+        if log_path.exists():
+            subprocess.run(["open", str(log_path)], check=False)
+        else:
+            subprocess.run([
+                "osascript", "-e",
+                'display alert "No log yet" message "No debug.log found — try refreshing first."'
+            ])
 
     def _on_update_key(self, _sender):
         cfg = self._run_setup_flow(first_run=False)
