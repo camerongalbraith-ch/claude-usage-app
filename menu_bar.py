@@ -105,7 +105,7 @@ class ClaudeUsageApp(rumps.App):
         self._refresh_timer: Optional[rumps.Timer] = None
         self._last_updated: Optional[datetime] = None
         self._lock = threading.Lock()
-        self._pending_timers: set = set()  # keep timers alive until they fire
+        self._pending_timers: list = []  # keep timers alive until they fire
 
         # ── Menu items ──────────────────────────────────────────────────────
         self._status_item = rumps.MenuItem("Starting up…")
@@ -217,10 +217,13 @@ class ClaudeUsageApp(rumps.App):
     def _schedule_ui(self, fn):
         def callback(timer):
             timer.stop()
-            self._pending_timers.discard(timer)
+            try:
+                self._pending_timers.remove(timer)
+            except ValueError:
+                pass
             fn()
         t = rumps.Timer(callback, 0.05)
-        self._pending_timers.add(t)
+        self._pending_timers.append(t)
         t.start()
 
     def _update_ui_success(self, data: UsageData):
