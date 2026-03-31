@@ -183,7 +183,7 @@ def _parse_usage(data: dict) -> UsageData:
     Shape D — claude.ai /api/organizations/{uuid}/usage (confirmed):
       {"five_hour": {"utilization": 31.0, "resets_at": "..."},
        "seven_day": {"utilization": 6.0, "resets_at": "..."}, ...}
-      (utilization is 0–100 when > 1, or 0–1 fraction when <= 1)
+      (utilization is already a percentage, e.g. 31.0 means 31%)
 
     Shape A — percentage + message counts:
       {"usage_percentage": 0.73, "messages_used": 36, "messages_limit": 50, ...}
@@ -206,8 +206,8 @@ def _parse_usage(data: dict) -> UsageData:
         window = data.get("five_hour") or data.get("seven_day") or {}
         utilization = window.get("utilization") if isinstance(window, dict) else None
         if utilization is not None:
-            # utilization may be a 0–1 fraction or already 0–100
-            percentage = int(utilization) if utilization > 1 else int(utilization * 100)
+            # utilization is already a percentage (e.g. 31.0 means 31%)
+            percentage = int(utilization)
             resets_at = window.get("resets_at")
 
     # Shape A
