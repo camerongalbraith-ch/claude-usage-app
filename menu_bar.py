@@ -31,11 +31,11 @@ from claude_usage import (
 CONFIG_DIR = Path.home() / "Library" / "Application Support" / "ClaudeUsage"
 CONFIG_PATH = CONFIG_DIR / "config.json"
 
-TITLE_SETUP = "Claude: Setup"
-TITLE_LOADING = "Claude: ..."
-TITLE_AUTH_ERROR = "Claude: Login ⚠"
-TITLE_ENDPOINT_ERROR = "Claude: ⚠"
-TITLE_NETWORK_ERROR = "Claude: ✗"
+TITLE_SETUP = "C: Setup"
+TITLE_LOADING = "C: ..."
+TITLE_AUTH_ERROR = "C: Login ⚠"
+TITLE_ENDPOINT_ERROR = "C: ⚠"
+TITLE_NETWORK_ERROR = "C: ✗"
 
 
 def _read_config() -> Optional[dict]:
@@ -229,7 +229,7 @@ class ClaudeUsageApp(rumps.App):
 
     def _apply_success(self, data: UsageData):
         self._last_updated = datetime.now()
-        self.title = f"Claude: {data.percentage}%"
+        self.title = f"C: {data.percentage}%"
         self._status_item.title = f"Usage: {data.percentage}%"
 
         if data.used is not None and data.limit is not None:
