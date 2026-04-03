@@ -132,22 +132,41 @@ class ClaudeUsageClient:
         log.debug("org uuids: %s", uuids)
         return uuids
 
+    def _get_account_uuid(self) -> Optional[str]:
+        """Return the current user's account UUID, needed for enterprise endpoints."""
+        resp = self._get("/api/account")
+        if resp.status_code == 200:
+            data = resp.json()
+            log.debug("/api/account response: %s", json.dumps(data)[:300])
+            return data.get("uuid") or data.get("account_uuid")
+        log.debug("/api/account -> %s (not available)", resp.status_code)
+        return None
+
     def get_usage(self) -> UsageData:
         """
         Fetch usage data from claude.ai.
 
-        Tries each org's usage endpoint in turn, returning the result with the
+        Tries each org's usage endpoints in turn, returning the result with the
         highest utilization (so the active/most-used org wins over an empty one).
+        Also tries the enterprise overage_spend_limit endpoint.
         Raises UsageEndpointNotFound if no org returns usable data.
         """
         uuids = self._get_org_uuids()
+        account_uuid = self._get_account_uuid()
 
         best: UsageData | None = None
         for uuid in uuids:
-            for pattern in USAGE_ENDPOINT_PATTERNS:
+            endpoints = list(USAGE_ENDPOINT_PATTERNS)
+            # Enterprise: credit-based spend limit endpoint
+            if account_uuid:
+                endpoints.insert(0, f"/api/organizations/{{uuid}}/overage_spend_limit?account_uuid={account_uuid}")
+            else:
+                endpoints.insert(0, "/api/organizations/{uuid}/overage_spend_limit")
+
+            for pattern in endpoints:
                 path = pattern.replace("{uuid}", uuid)
                 resp = self._get(path)
-                if resp.status_code == 404:
+                if resp.status_code in (404, 400, 422):
                     continue
                 if resp.status_code == 200:
                     log.debug("%s response: %s", path, resp.text[:500])
@@ -180,6 +199,11 @@ def _parse_usage(data: dict) -> UsageData:
     """
     Parse a usage API response into a UsageData object.
 
+    Shape E — Enterprise /api/organizations/{uuid}/overage_spend_limit:
+      {"used_credits": 1006, "monthly_credit_limit": 50000,
+       "currency": "USD", "seat_tier": "enterprise_usage_based", ...}
+      Credits are in cents (50000 = $500.00).
+
     Shape D — claude.ai /api/organizations/{uuid}/usage (confirmed):
       {"five_hour": {"utilization": 31.0, "resets_at": "..."},
        "seven_day": {"utilization": 6.0, "resets_at": "..."}, ...}
@@ -199,10 +223,19 @@ def _parse_usage(data: dict) -> UsageData:
     limit = None
     resets_at = None
 
+    # Shape E — Enterprise credit-based spend limit
+    if "used_credits" in data and "monthly_credit_limit" in data:
+        credit_limit = data["monthly_credit_limit"]
+        used_credits = data["used_credits"]
+        if credit_limit:
+            percentage = int((used_credits / credit_limit) * 100)
+            used = used_credits   # in cents
+            limit = credit_limit  # in cents
+
     # Shape D — claude.ai /api/organizations/{uuid}/usage
     # Show five_hour as primary (most relevant to current session);
     # fall back to seven_day.
-    if "five_hour" in data or "seven_day" in data:
+    elif "five_hour" in data or "seven_day" in data:
         window = data.get("five_hour") or data.get("seven_day") or {}
         utilization = window.get("utilization") if isinstance(window, dict) else None
         if utilization is not None:
