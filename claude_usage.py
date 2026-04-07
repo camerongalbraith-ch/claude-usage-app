@@ -204,10 +204,12 @@ def _parse_usage(data: dict) -> UsageData:
        "currency": "USD", "seat_tier": "enterprise_usage_based", ...}
       Credits are in cents (50000 = $500.00).
 
-    Shape D — claude.ai /api/organizations/{uuid}/usage (confirmed):
-      {"five_hour": {"utilization": 31.0, "resets_at": "..."},
-       "seven_day": {"utilization": 6.0, "resets_at": "..."}, ...}
-      (utilization is already a percentage, e.g. 31.0 means 31%)
+    Shape D — claude.ai /api/organizations/{uuid}/usage:
+      {"five_hour": {"utilization": 31.0, "resets_at": "..."}, ...}
+      Enterprise variant: five_hour/seven_day are null, data is in extra_usage:
+      {"five_hour": null, "seven_day": null, ...,
+       "extra_usage": {"is_enabled": true, "monthly_limit": 50000,
+                       "used_credits": 1223.0, "utilization": 2.446}}
 
     Shape A — percentage + message counts:
       {"usage_percentage": 0.73, "messages_used": 36, "messages_limit": 50, ...}
@@ -218,6 +220,9 @@ def _parse_usage(data: dict) -> UsageData:
     Shape C — flat remaining/total:
       {"remaining": 14, "limit": 50, "reset_at": "..."}
     """
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected dict response, got: {type(data).__name__}")
+
     percentage = None
     used = None
     limit = None
@@ -229,24 +234,36 @@ def _parse_usage(data: dict) -> UsageData:
         used_credits = data["used_credits"]
         if credit_limit:
             percentage = int((used_credits / credit_limit) * 100)
-            used = used_credits   # in cents
-            limit = credit_limit  # in cents
+            used = int(used_credits)  # in cents
+            limit = credit_limit      # in cents
 
     # Shape D — claude.ai /api/organizations/{uuid}/usage
-    # Show five_hour as primary (most relevant to current session);
-    # fall back to seven_day.
     elif "five_hour" in data or "seven_day" in data:
-        window = data.get("five_hour") or data.get("seven_day") or {}
-        utilization = window.get("utilization") if isinstance(window, dict) else None
-        if utilization is not None:
-            # utilization is already a percentage (e.g. 31.0 means 31%)
-            percentage = int(utilization)
-            resets_at = window.get("resets_at")
+        window = data.get("five_hour") or data.get("seven_day")
+        if isinstance(window, dict):
+            utilization = window.get("utilization")
+            if utilization is not None:
+                percentage = int(utilization)
+                resets_at = window.get("resets_at")
+
+        # Enterprise variant: windows are null; credits are in extra_usage
+        if percentage is None:
+            extra = data.get("extra_usage")
+            if isinstance(extra, dict) and extra.get("is_enabled"):
+                utilization = extra.get("utilization")
+                credit_limit = extra.get("monthly_limit")
+                used_credits = extra.get("used_credits")
+                if utilization is not None:
+                    percentage = int(utilization)
+                elif credit_limit and used_credits is not None:
+                    percentage = int((used_credits / credit_limit) * 100)
+                if credit_limit and used_credits is not None:
+                    used = int(used_credits)
+                    limit = int(credit_limit)
 
     # Shape A
     elif "usage_percentage" in data:
         raw_pct = data["usage_percentage"]
-        # Could be 0.73 (fraction) or 73 (already percent)
         percentage = int(raw_pct * 100) if raw_pct <= 1 else int(raw_pct)
         used = data.get("messages_used")
         limit = data.get("messages_limit")
