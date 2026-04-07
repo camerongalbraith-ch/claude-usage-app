@@ -233,8 +233,9 @@ class ClaudeUsageApp(rumps.App):
         self._status_item.title = f"Usage: {data.percentage}%"
 
         if data.used is not None and data.limit is not None:
-            # Enterprise plan stores credits in cents; format as dollars.
-            if data.raw.get("currency"):
+            # Enterprise stores credits in cents (from overage_spend_limit or extra_usage).
+            is_credits = data.raw.get("currency") or data.raw.get("extra_usage")
+            if is_credits:
                 spent = f"${data.used / 100:.2f}"
                 total = f"${data.limit / 100:.2f}"
                 self._detail_item.title = f"Spend: {spent} / {total}"
