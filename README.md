@@ -6,14 +6,26 @@ A macOS menu bar app that shows your **claude.ai subscription usage** at a glanc
 C: 73% ← lives in your menu bar, no Dock icon
 ```
 
-Click it to see:
+Click it to see (standard accounts):
 ```
 Usage: 73%
-Messages: 36 / 50        ← standard accounts
-  — or —
-Spend: $10.06 / $500.00  ← enterprise accounts
+Messages: 36 / 50
 Resets in: 2h 30m
 Updated: 2 min ago
+──────────────────
+Refresh Now
+Open Claude Settings
+Update Session Key
+Show Debug Log
+──────────────────
+Quit
+```
+
+Or for enterprise accounts:
+```
+Usage: 69%
+Spend: $348.66 / $500.00
+Updated: just now
 ──────────────────
 Refresh Now
 Open Claude Settings
@@ -92,18 +104,6 @@ The config file lives at `~/Library/Application Support/ClaudeUsage/config.json`
 ```
 
 A template is provided at `config.example.json`. The refresh interval defaults to 5 minutes and can be changed by editing the config file directly.
-
----
-
-## Enterprise accounts
-
-For enterprise (credit-based) accounts the detail line shows dollar spend instead of message counts:
-
-```
-Spend: $10.06 / $500.00
-```
-
-Credits are fetched from the `overage_spend_limit` or `extra_usage` endpoints automatically — no configuration needed.
 
 ---
 
