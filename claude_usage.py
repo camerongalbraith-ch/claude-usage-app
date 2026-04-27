@@ -264,7 +264,8 @@ def _parse_usage(data: dict) -> UsageData:
     # Shape A
     elif "usage_percentage" in data:
         raw_pct = data["usage_percentage"]
-        percentage = int(raw_pct * 100) if raw_pct <= 1 else int(raw_pct)
+        # Could be 0.73 (fraction) or 73 (already percent)
+        percentage = round(raw_pct * 100) if raw_pct <= 1 else round(raw_pct)
         used = data.get("messages_used")
         limit = data.get("messages_limit")
         resets_at = data.get("resets_at") or data.get("reset_at")
@@ -277,7 +278,7 @@ def _parse_usage(data: dict) -> UsageData:
         if total and remaining is not None:
             used = total - remaining
             limit = total
-            percentage = int((used / total) * 100)
+            percentage = round((used / total) * 100)
         resets_at = ml.get("resets_at") or ml.get("reset_at")
 
     # Shape C
@@ -287,7 +288,7 @@ def _parse_usage(data: dict) -> UsageData:
         if total:
             used = total - remaining
             limit = total
-            percentage = int((used / total) * 100)
+            percentage = round((used / total) * 100)
         resets_at = data.get("resets_at") or data.get("reset_at")
 
     if percentage is None:
